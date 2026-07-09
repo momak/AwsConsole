@@ -1,5 +1,4 @@
 <Solution>
-  <Project Path="AwsConsole/AwsConsole.csproj" />
   <Project Path="AwsSqs.App/AwsSqs.App.Shared/AwsSqs.App.Shared.csproj" Id="f937d97d-d1ae-4229-910b-90712dc195be" />
   <Project Path="AwsSqs.App/AwsSqs.App.Web/AwsSqs.App.Web.csproj" Id="2c2fe624-daea-4798-9971-5e7530a9e122" />
   <Project Path="AwsSqs.App/AwsSqs.App/AwsSqs.App.csproj" Id="fa7df93f-14ee-4c01-8a8c-0fb4c6584193" />
