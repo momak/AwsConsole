@@ -1,0 +1,580 @@
+@page "/"
+@inject ISqsService Sqs
+
+<div class="layout">
+
+    <!-- ── Sidebar ───────────────────────────────── -->
+    <nav class="sidebar">
+        <div class="sidebar-title">Queues</div>
+
+        <div class="queue-list">
+            @if (_queues is null)
+            {
+                <div class="empty">Loading…</div>
+            }
+            else if (_queues.Count == 0)
+            {
+                <div class="empty">No queues found</div>
+            }
+            else
+            {
+                @foreach (var q in _queues)
+                {
+                    <div class="queue-item @(q.Url == _selectedUrl ? "active" : "")"
+                         @onclick="() => SelectQueue(q)">
+                        <span class="name">@q.Name</span>
+                        @if (q.ApproximateMessageCount is { } n)
+                        {
+                            <span class="badge">@n</span>
+                        }
+                    </div>
+                }
+            }
+        </div>
+
+        <div class="sidebar-actions">
+            <button class="btn btn-ghost btn-full" @onclick="RefreshQueuesAsync">↺ Refresh</button>
+            <button class="btn btn-primary btn-full" @onclick="() => _showCreate = true">+ New</button>
+        </div>
+    </nav>
+
+    <!-- ── Main ──────────────────────────────────── -->
+    <div class="main">
+
+        @if (_info is not null)
+        {
+            <div class="info-bar">
+                <span>@_info</span>
+                <button class="btn btn-ghost" style="padding:.1rem .4rem" @onclick="() => _info = null">✕</button>
+            </div>
+        }
+        @if (_error is not null)
+        {
+            <div class="error-bar">
+                <span>@_error</span>
+                <button class="btn btn-ghost" style="padding:.1rem .4rem" @onclick="() => _error = null">✕</button>
+            </div>
+        }
+
+        <div class="toolbar">
+            <span class="queue-name">@(_selectedQueue?.Name ?? "← Pick a queue")</span>
+            @if (_selectedUrl is not null)
+            {
+                <select class="batch-select" @bind="_fetchCount">
+                    <option value="10">10</option>
+                    <option value="25">25</option>
+                    <option value="50">50</option>
+                    <option value="100">100</option>
+                </select>
+                <button class="btn btn-primary" @onclick="OpenSendDialog"              disabled="@_busy">+ Send</button>
+                <button class="btn btn-ghost"  @onclick="PeekAsync"                    disabled="@_busy">↺ Peek</button>
+                <button class="btn btn-ghost"  @onclick="() => _confirmDisable = true" disabled="@_busy">Disable</button>
+                <button class="btn btn-danger" @onclick="() => _confirmDelete  = true" disabled="@_busy">Delete</button>
+            }
+        </div>
+
+        @if (_selectedUrl is not null && _messages is not null && _messages.Count > 0)
+        {
+            <div class="search-bar">
+                <input type="text" placeholder="Search body, message ID, or attributes…"
+                       value="@_searchTerm" @oninput="OnSearchChanged" />
+                @if (!string.IsNullOrWhiteSpace(_searchTerm))
+                {
+                    <span class="search-count">@FilteredMessages.Count / @_messages.Count</span>
+                    <button class="btn btn-ghost" style="padding:.25rem .5rem" @onclick="ClearSearch">✕</button>
+                }
+            </div>
+        }
+
+        <div class="messages">
+            @if (_busy)
+            {
+                <div class="empty">Loading messages…</div>
+            }
+            else if (_selectedUrl is null)
+            {
+                <div class="empty">Select a queue to peek at its messages.</div>
+            }
+            else if (_messages is not null && _messages.Count == 0)
+            {
+                <div class="empty">Queue is empty.</div>
+            }
+            else if (_messages is not null && FilteredMessages.Count == 0)
+            {
+                <div class="empty">No messages match "@_searchTerm".</div>
+            }
+            else if (_messages is not null)
+            {
+                @foreach (var m in FilteredMessages)
+                {
+                    <div class="msg-card">
+                        <div class="msg-section">
+                            <div class="msg-section-label">Message</div>
+                            <div class="msg-meta">
+                                <span>@m.MessageId</span>
+                                @if (m.SentAt is { } t)
+                                {
+                                    <span>@t.ToString("yyyy-MM-dd HH:mm:ss zzz")</span>
+                                }
+                                <span>received @m.ReceiveCount×</span>
+                            </div>
+                        </div>
+
+                        @if (m.MessageAttributes.Count > 0)
+                        {
+                            <div class="msg-section">
+                                <div class="msg-section-label">Attributes</div>
+                                <div class="msg-attrs">
+                                    @foreach (var kv in m.MessageAttributes)
+                                    {
+                                        <span class="attr-chip"><b>@kv.Key</b>=@kv.Value</span>
+                                    }
+                                </div>
+                            </div>
+                        }
+
+                        <div class="msg-section">
+                            <div class="msg-section-label">Body</div>
+                            <div class="json-viewer">@((MarkupString)FormatJson(m.Body))</div>
+                        </div>
+                    </div>
+                }
+            }
+        </div>
+    </div>
+</div>
+
+<!-- ── Create dialog ──────────────────────────── -->
+@if (_showCreate)
+{
+    <div class="overlay">
+        <div class="dialog">
+            <h3>Create Queue</h3>
+            <div>
+                <label>Queue name</label>
+                <input type="text" @bind="_newQueueName" placeholder="my-queue or my-queue.fifo" />
+            </div>
+            <div style="display:flex;align-items:center;gap:.5rem;margin-top:.25rem">
+                <input type="checkbox" id="fifo" @bind="_newQueueFifo" style="width:auto" />
+                <label for="fifo" style="margin:0;font-size:13px">FIFO</label>
+            </div>
+            <div class="dialog-actions">
+                <button class="btn btn-ghost"   @onclick="() => _showCreate = false">Cancel</button>
+                <button class="btn btn-primary" @onclick="CreateQueueAsync">Create</button>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- ── Confirm delete ─────────────────────────── -->
+@if (_confirmDelete)
+{
+    <div class="overlay">
+        <div class="dialog">
+            <h3>Delete "@_selectedQueue?.Name"?</h3>
+            <p style="color:#f38ba8;font-size:13px;margin:0">This is permanent. All messages will be lost.</p>
+            <div class="dialog-actions">
+                <button class="btn btn-ghost"  @onclick="() => _confirmDelete = false">Cancel</button>
+                <button class="btn btn-danger" @onclick="DeleteQueueAsync">Delete</button>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- ── Confirm disable ────────────────────────── -->
+@if (_confirmDisable)
+{
+    <div class="overlay">
+        <div class="dialog">
+            <h3>Disable "@_selectedQueue?.Name"?</h3>
+            <p style="font-size:13px;margin:0;color:#a6adc8">
+                Queue will be deleted and its attributes saved to a snapshot so it can be re-enabled later.
+            </p>
+            <div class="dialog-actions">
+                <button class="btn btn-ghost"  @onclick="() => _confirmDisable = false">Cancel</button>
+                <button class="btn btn-danger" @onclick="DisableQueueAsync">Disable</button>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- ── Send message dialog ─────────────────────── -->
+@if (_showSend)
+{
+    <div class="overlay">
+        <div class="dialog dialog-wide">
+            <h3>Send message to "@_selectedQueue?.Name"</h3>
+
+            <div>
+                <label>Template</label>
+                <select class="dialog-select" @onchange="OnTemplateSelected">
+                    <option value="">— manual / blank —</option>
+                    @foreach (var t in AwsSqs.Core.MessageTemplates.All)
+                    {
+                        <option value="@t.Name" selected="@(t.Name == _selectedTemplateName)">@t.Name</option>
+                    }
+                </select>
+            </div>
+
+            <div>
+                <label>Body (JSON or plain text)</label>
+                <textarea class="dialog-textarea" rows="10" @bind="_sendBody"></textarea>
+                <div class="hint">Placeholders: <code>{{guid}}</code>, <code>{{now}}</code>, <code>{{now_unix}}</code> — resolved when sent.</div>
+            </div>
+
+            <div>
+                <label>Message attributes (optional)</label>
+                @foreach (var attr in _sendAttributes)
+                {
+                    <div class="attr-row">
+                        <input type="text" placeholder="key" value="@attr.Key"
+                               @onchange="@(e => UpdateAttrKey(attr, e.Value?.ToString() ?? ""))" />
+                        <input type="text" placeholder="value" value="@attr.Value"
+                               @onchange="@(e => UpdateAttrValue(attr, e.Value?.ToString() ?? ""))" />
+                        <button class="btn btn-ghost" @onclick="() => _sendAttributes.Remove(attr)">✕</button>
+                    </div>
+                }
+                <button class="btn btn-ghost" style="margin-top:.3rem" @onclick="AddAttrRow">+ Attribute</button>
+            </div>
+
+            @if (_selectedQueue?.Name.EndsWith(".fifo", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                <div>
+                    <label>Message group ID (FIFO)</label>
+                    <input type="text" @bind="_sendGroupId" placeholder="default" />
+                </div>
+            }
+
+            @if (_sendError is not null)
+            {
+                <p style="color:#f38ba8;font-size:12px;margin:0">@_sendError</p>
+            }
+
+            <div class="dialog-actions">
+                <button class="btn btn-ghost"   @onclick="() => _showSend = false" disabled="@_sending">Cancel</button>
+                <button class="btn btn-primary" @onclick="SendMessageAsync"        disabled="@_sending">
+                    @(_sending ? "Sending…" : "Send")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private IReadOnlyList<QueueInfo>?  _queues;
+    private IReadOnlyList<SqsMessage>? _messages;
+    private QueueInfo?                 _selectedQueue;
+    private string?                    _selectedUrl;
+    private string?                    _error;
+    private string?                    _info;
+    private bool                       _busy;
+
+    private bool   _showCreate   = false;
+    private string _newQueueName = "";
+    private bool   _newQueueFifo = false;
+
+    private bool _confirmDelete  = false;
+    private bool _confirmDisable = false;
+
+    // Send dialog
+    private bool   _showSend            = false;
+    private bool   _sending             = false;
+    private string _sendBody            = "";
+    private string _sendGroupId         = "";
+    private string? _sendError          = null;
+    private string? _selectedTemplateName = null;
+    private List<KeyValuePair<string, string>> _sendAttributes = new();
+
+    // Search & batch size
+    private string _searchTerm = "";
+    private int    _fetchCount = 10;
+
+    private IReadOnlyList<SqsMessage> FilteredMessages
+    {
+        get
+        {
+            if (_messages is null) return [];
+            if (string.IsNullOrWhiteSpace(_searchTerm)) return _messages;
+
+            var term = _searchTerm.Trim();
+            return _messages.Where(m =>
+                m.Body.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                m.MessageId.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                m.MessageAttributes.Any(kv =>
+                    kv.Key.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                    kv.Value.Contains(term, StringComparison.OrdinalIgnoreCase))
+            ).ToList();
+        }
+    }
+
+    private void OnSearchChanged(ChangeEventArgs e) => _searchTerm = e.Value?.ToString() ?? "";
+    private void ClearSearch() => _searchTerm = "";
+
+    protected override async Task OnInitializedAsync() => await RefreshQueuesAsync();
+
+    private async Task RefreshQueuesAsync()
+    {
+        _error = null;
+        try   { _queues = await Sqs.ListQueuesAsync(); }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task SelectQueue(QueueInfo q)
+    {
+        _selectedQueue = q;
+        _selectedUrl   = q.Url;
+        _messages      = null;
+        _searchTerm    = "";
+        await PeekAsync();
+    }
+
+    private async Task PeekAsync()
+    {
+        if (_selectedUrl is null) return;
+        _busy = true; _error = null;
+        try   { _messages = await Sqs.PeekMessagesAsync(_selectedUrl, _fetchCount); }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _busy = false; }
+    }
+
+    private async Task CreateQueueAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_newQueueName)) return;
+        _showCreate = false; _error = null;
+        try
+        {
+            await Sqs.CreateQueueAsync(_newQueueName.Trim(), _newQueueFifo);
+            _newQueueName = ""; _newQueueFifo = false;
+            await RefreshQueuesAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task DeleteQueueAsync()
+    {
+        _confirmDelete = false;
+        if (_selectedUrl is null) return;
+        _error = null;
+        try
+        {
+            await Sqs.DeleteQueueAsync(_selectedUrl);
+            _selectedQueue = null; _selectedUrl = null; _messages = null;
+            await RefreshQueuesAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task DisableQueueAsync()
+    {
+        _confirmDisable = false;
+        if (_selectedUrl is null) return;
+        _error = null;
+        try
+        {
+            var path = await Sqs.DisableQueueAsync(_selectedUrl);
+            _selectedQueue = null; _selectedUrl = null; _messages = null;
+            await RefreshQueuesAsync();
+            _info = $"Disabled. Snapshot: {path}";
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    // ── Send message ────────────────────────────────────────────────────────
+
+    private void OpenSendDialog()
+    {
+        _sendBody       = "";
+        _sendGroupId    = "";
+        _sendError      = null;
+        _sendAttributes = new();
+
+        // Auto-suggest a template based on the queue name.
+        var suggestion = _selectedQueue is not null
+            ? AwsSqs.Core.MessageTemplates.SuggestFor(_selectedQueue.Name)
+            : null;
+
+        _selectedTemplateName = suggestion?.Name;
+        if (suggestion is not null) _sendBody = suggestion.BodyJson;
+
+        _showSend = true;
+    }
+
+    private void OnTemplateSelected(ChangeEventArgs e)
+    {
+        var name = e.Value?.ToString();
+        _selectedTemplateName = string.IsNullOrEmpty(name) ? null : name;
+
+        var template = AwsSqs.Core.MessageTemplates.All.FirstOrDefault(t => t.Name == name);
+        _sendBody = template?.BodyJson ?? "";
+    }
+
+    private void AddAttrRow() => _sendAttributes.Add(new KeyValuePair<string, string>("", ""));
+
+    private void UpdateAttrKey(KeyValuePair<string, string> old, string newKey)
+    {
+        var i = _sendAttributes.IndexOf(old);
+        if (i >= 0) _sendAttributes[i] = new(newKey, old.Value);
+    }
+
+    private void UpdateAttrValue(KeyValuePair<string, string> old, string newValue)
+    {
+        var i = _sendAttributes.IndexOf(old);
+        if (i >= 0) _sendAttributes[i] = new(old.Key, newValue);
+    }
+
+    private async Task SendMessageAsync()
+    {
+        if (_selectedUrl is null) return;
+        _sendError = null;
+
+        // Resolve placeholders via the template engine (works even for manually-typed bodies).
+        var rendered = new AwsSqs.Core.Models.MessageTemplate
+        {
+            Name = "_adhoc",
+            BodyJson = _sendBody
+        }.Render();
+
+        var attrs = _sendAttributes
+            .Where(kv => !string.IsNullOrWhiteSpace(kv.Key))
+            .ToDictionary(kv => kv.Key, kv => kv.Value);
+
+        _sending = true;
+        try
+        {
+            await Sqs.SendMessageAsync(
+                _selectedUrl,
+                rendered,
+                attrs.Count > 0 ? attrs : null,
+                string.IsNullOrWhiteSpace(_sendGroupId) ? null : _sendGroupId);
+
+            _showSend = false;
+            _info = "Message sent.";
+            await PeekAsync();
+        }
+        catch (Exception ex) { _sendError = ex.Message; }
+        finally { _sending = false; }
+    }
+
+    // ── JSON colorizer ─────────────────────────────────────────────────────
+    private static string FormatJson(string raw)
+    {
+        raw = raw?.Trim() ?? "";
+
+        // Not JSON — render as plain text
+        if (!raw.StartsWith("{") && !raw.StartsWith("["))
+            return $"<span class=\"json-plain\">{Escape(raw)}</span>";
+
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(raw);
+            var sb = new System.Text.StringBuilder();
+            WriteElement(sb, doc.RootElement, 0, dim: true);
+            return sb.ToString();
+        }
+        catch
+        {
+            // Invalid JSON — still show it, just unstyled
+            return $"<span class=\"json-plain\">{Escape(raw)}</span>";
+        }
+    }
+
+    private static void WriteElement(System.Text.StringBuilder sb,
+        System.Text.Json.JsonElement el, int depth, bool dim = false)
+    {
+        var indent  = new string(' ', depth * 2);
+        var indent1 = new string(' ', (depth + 1) * 2);
+        var keyCls  = dim ? "json-key json-dim" : "json-key";
+
+        switch (el.ValueKind)
+        {
+            case System.Text.Json.JsonValueKind.Object:
+                sb.Append(P("{", dim));
+                var objProps = el.EnumerateObject().ToList();
+                for (int i = 0; i < objProps.Count; i++)
+                {
+                    var prop = objProps[i];
+                    sb.Append('\n').Append(indent1)
+                      .Append($"<span class=\"{keyCls}\">\"{Escape(prop.Name)}\"</span>")
+                      .Append(P(": ", dim));
+                    WriteElement(sb, prop.Value, depth + 1, dim);
+                    if (i < objProps.Count - 1) sb.Append(P(",", dim));
+                }
+                sb.Append('\n').Append(indent).Append(P("}", dim));
+                break;
+
+            case System.Text.Json.JsonValueKind.Array:
+                sb.Append(P("[", dim));
+                var items = el.EnumerateArray().ToList();
+                for (int i = 0; i < items.Count; i++)
+                {
+                    sb.Append('\n').Append(indent1);
+                    WriteElement(sb, items[i], depth + 1, dim);
+                    if (i < items.Count - 1) sb.Append(P(",", dim));
+                }
+                sb.Append('\n').Append(indent).Append(P("]", dim));
+                break;
+
+            case System.Text.Json.JsonValueKind.String:
+                WriteStringValue(sb, el.GetString()!, depth, dim);
+                break;
+
+            case System.Text.Json.JsonValueKind.Number:
+                sb.Append($"<span class=\"json-num{(dim ? " json-dim" : "")}\">{el.GetRawText()}</span>");
+                break;
+
+            case System.Text.Json.JsonValueKind.True:
+            case System.Text.Json.JsonValueKind.False:
+                sb.Append($"<span class=\"json-bool{(dim ? " json-dim" : "")}\">{el.GetRawText()}</span>");
+                break;
+
+            case System.Text.Json.JsonValueKind.Null:
+                sb.Append($"<span class=\"json-null{(dim ? " json-dim" : "")}\">null</span>");
+                break;
+        }
+    }
+
+    private static string P(string s, bool dim = false) =>
+        $"<span class=\"json-punct{(dim ? " json-dim" : "")}\">{s}</span>";
+
+    /// <summary>
+    /// Renders a JSON string value. If the string itself looks like valid JSON
+    /// (e.g. an SNS envelope's "Message" field), it's parsed and rendered nested
+    /// — at full brightness, since that's the real payload — instead of shown as
+    /// an escaped string blob. Everything outside that nested payload (the
+    /// envelope itself) is rendered dimmed so the eye jumps straight to the data
+    /// that matters.
+    /// </summary>
+    private static void WriteStringValue(System.Text.StringBuilder sb, string value, int depth, bool dim)
+    {
+        var trimmed = value.Trim();
+        bool looksLikeJson =
+            (trimmed.StartsWith("{") && trimmed.EndsWith("}")) ||
+            (trimmed.StartsWith("[") && trimmed.EndsWith("]"));
+
+        if (looksLikeJson)
+        {
+            try
+            {
+                using var nested = System.Text.Json.JsonDocument.Parse(trimmed);
+                sb.Append("<span class=\"json-nested-badge\">embedded JSON ↓</span>\n")
+                  .Append(new string(' ', depth * 2));
+                // The unwrapped payload is always shown at full brightness (dim: false),
+                // regardless of how deep it's nested inside envelope layers.
+                WriteElement(sb, nested.RootElement, depth, dim: false);
+                return;
+            }
+            catch
+            {
+                // Not actually valid JSON — fall through and render as a plain string.
+            }
+        }
+
+        sb.Append($"<span class=\"json-str{(dim ? " json-dim" : "")}\">\"{Escape(value)}\"</span>");
+    }
+
+    private static string Escape(string s) => s
+        .Replace("&", "&amp;")
+        .Replace("<", "&lt;")
+        .Replace(">", "&gt;")
+        .Replace("\"", "&quot;");
+}

@@ -1,0 +1,18 @@
+{
+  "profiles": {
+    "Windows Machine (LocalStack)": {
+      "commandName": "Project",
+      "nativeDebugging": false,
+      "environmentVariables": {
+        "APP_ENVIRONMENT": "Development"
+      }
+    },
+    "Windows Machine (AWS)": {
+      "commandName": "Project",
+      "nativeDebugging": false,
+      "environmentVariables": {
+        "APP_ENVIRONMENT": "Production"
+      }
+    }
+  }
+}

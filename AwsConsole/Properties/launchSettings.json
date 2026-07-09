@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "AwsConsole": {
+      "commandName": "Project"
+    },
+    "Container (Dockerfile)": {
+      "commandName": "Docker"
+    }
+  }
+}
